@@ -763,6 +763,9 @@ namespace config {
       std::to_underlying(vaapi::quality_e::_auto),  // quality
       std::to_underlying(vaapi::rc_e::_auto),  // rate control
       {},  // rate control string
+      false,  // gaze_qp_enabled
+      12,  // gaze_qp_strength
+      25,  // gaze_qp_radius_scale
       false,  // strict_rc_buffer
     },  // vaapi
 
@@ -1749,6 +1752,9 @@ namespace config {
     }
     bool_f(vars, "vaapi_blbrc", (bool &) video.vaapi.blbrc);
     bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
+    bool_f(vars, "gaze_qp_enabled", video.vaapi.gaze_qp_enabled);
+    int_between_f(vars, "gaze_qp_strength", video.vaapi.gaze_qp_strength, {0, 100});
+    int_between_f(vars, "gaze_qp_radius_scale", video.vaapi.gaze_qp_radius_scale, {1, 100});
 
     int_f(vars, "vk_tune", video.vk.tune);
     int_f(vars, "vk_rc_mode", video.vk.rc_mode);

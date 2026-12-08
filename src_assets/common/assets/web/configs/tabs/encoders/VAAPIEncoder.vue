@@ -71,6 +71,27 @@ const config = ref(props.config)
         <div id="panelsStayOpen-collapseTwo" class="accordion-collapse collapse show"
              aria-labelledby="panelsStayOpen-headingTwo">
           <div class="accordion-body">
+            <Checkbox class="mb-3"
+                      id="gaze_qp_enabled"
+                      locale-prefix="config"
+                      v-model="config.gaze_qp_enabled"
+                      default="false"
+            ></Checkbox>
+            <div class="mb-3">
+              <label for="gaze_qp_strength" class="form-label">{{ $t('config.gaze_qp_strength') }}</label>
+              <input id="gaze_qp_strength" type="number" class="form-control"
+                     min="0" max="100" step="1" v-model.number="config.gaze_qp_strength"
+                     aria-describedby="gaze_qp_strength_help" />
+              <div id="gaze_qp_strength_help" class="form-text">{{ $t('config.gaze_qp_strength_desc') }}</div>
+            </div>
+            <div class="mb-3">
+              <label for="gaze_qp_radius_scale" class="form-label">{{ $t('config.gaze_qp_radius_scale') }}</label>
+              <input id="gaze_qp_radius_scale" type="number" class="form-control"
+                     min="1" max="100" step="1" v-model.number="config.gaze_qp_radius_scale"
+                     aria-describedby="gaze_qp_radius_scale_help" />
+              <div id="gaze_qp_radius_scale_help" class="form-text">{{ $t('config.gaze_qp_radius_scale_desc') }}</div>
+            </div>
+
             <!-- VAAPI Quality -->
             <div class="mb-3">
               <label for="vaapi_quality" class="form-label">{{ $t('config.vaapi_quality') }}</label>

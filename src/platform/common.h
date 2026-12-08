@@ -596,6 +596,8 @@ namespace platf {
    * @brief AVCodec-backed encode device and frame state.
    */
   struct avcodec_encode_device_t: encode_device_t {
+    unsigned int gaze_roi_regions = 0;  ///< Usable gaze QP regions; zero for unsupported encoders.
+    std::array<int, 4> gaze_roi_viewport {};  ///< Content rectangle excluding letterboxing: left, top, width, height.
     bool hardware = false;  ///< Whether this device supplies hardware frames instead of software conversion.
     /**
      * @brief Callback signature for backend-specific FFmpeg hardware device initialization.

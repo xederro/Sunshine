@@ -29,6 +29,7 @@ extern "C" {
 #include "cbs.h"
 #include "config.h"
 #include "display_device.h"
+#include "gaze_qp.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -469,6 +470,7 @@ namespace video {
       sps = std::move(other.sps);
       vps = std::move(other.vps);
       frame_timestamps = std::move(other.frame_timestamps);
+      gaze_logger = std::move(other.gaze_logger);
 
       inject = other.inject;
 
@@ -533,6 +535,7 @@ namespace video {
     int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
 
     frame_timestamp_queue_t frame_timestamps;  ///< Capture timestamps of in-flight frames keyed by pts, awaiting their encoded packets.
+    gaze_qp::frame_logger_t gaze_logger;  ///< Changes in gaze metadata submission for this session.
   };
 
   /**
@@ -1902,6 +1905,13 @@ namespace video {
 
     auto &sps = session.sps;
     auto &vps = session.vps;
+
+    const auto gaze = config::video.vaapi.gaze_qp_enabled ? gaze_qp::latest() : std::nullopt;
+    if (!gaze_qp::apply(frame, gaze, session.device->gaze_roi_regions, config::video.vaapi.gaze_qp_strength, session.device->gaze_roi_viewport, config::video.vaapi.gaze_qp_radius_scale)) {
+      BOOST_LOG(warning) << "Could not allocate gaze QP metadata; encoding this frame without ROI";
+    } else if (config::video.vaapi.gaze_qp_enabled) {
+      session.gaze_logger.log_status(frame, gaze, session.device->gaze_roi_regions, config::video.vaapi.gaze_qp_strength, config::video.vaapi.gaze_qp_radius_scale);
+    }
 
     // send the frame to the encoder
     auto ret = avcodec_send_frame(ctx.get(), frame);

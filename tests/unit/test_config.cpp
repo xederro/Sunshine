@@ -67,6 +67,15 @@ TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
 
+/**
+ * @brief Gaze encoding is opt-in with a moderate initial strength.
+ */
+TEST(ConfigDefaultsTest, DisablesGazeQuantizationByDefault) {
+  EXPECT_FALSE(config::video.vaapi.gaze_qp_enabled);
+  EXPECT_EQ(config::video.vaapi.gaze_qp_strength, 12);
+  EXPECT_EQ(config::video.vaapi.gaze_qp_radius_scale, 25);
+}
+
 TEST(ConfigDefaultsTest, PreservesAmdEncoderNumericDefaults) {
   EXPECT_EQ(config::video.amd.amd_usage_h264, 1);
   EXPECT_EQ(config::video.amd.amd_usage_hevc, 1);
@@ -218,6 +227,45 @@ TEST_F(ConfigPersistenceTest, ParsesFp16SdrGammaEncodedOption) {
 
   config::apply_config_for_test("fp16_sdr_gamma_encoded = disabled\n");
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
+}
+
+/**
+ * @brief Parse gaze controls and reject strengths outside the documented range.
+ */
+TEST_F(ConfigPersistenceTest, ParsesGazeQuantizationOptions) {
+  const auto original_enabled = config::video.vaapi.gaze_qp_enabled;
+  const auto original_strength = config::video.vaapi.gaze_qp_strength;
+  const auto original_radius_scale = config::video.vaapi.gaze_qp_radius_scale;
+  const auto restore = util::fail_guard([&] {
+    config::video.vaapi.gaze_qp_enabled = original_enabled;
+    config::video.vaapi.gaze_qp_strength = original_strength;
+    config::video.vaapi.gaze_qp_radius_scale = original_radius_scale;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+  config::apply_config_for_test("gaze_qp_enabled = enabled\ngaze_qp_strength = 25\n");
+  EXPECT_TRUE(config::video.vaapi.gaze_qp_enabled);
+  EXPECT_EQ(config::video.vaapi.gaze_qp_strength, 25);
+  for (auto strength : {26, 50, 75, 100}) {
+    config::apply_config_for_test(std::format("gaze_qp_strength = {}\n", strength));
+    EXPECT_EQ(config::video.vaapi.gaze_qp_strength, strength);
+  }
+  for (auto strength : {-1, 101}) {
+    config::apply_config_for_test(std::format("gaze_qp_strength = {}\n", strength));
+    EXPECT_EQ(config::video.vaapi.gaze_qp_strength, 100);
+  }
+  config::apply_config_for_test("gaze_qp_enabled = disabled\ngaze_qp_strength = 0\n");
+  EXPECT_FALSE(config::video.vaapi.gaze_qp_enabled);
+  EXPECT_EQ(config::video.vaapi.gaze_qp_strength, 0);
+  for (auto scale : {1, 25, 100}) {
+    config::apply_config_for_test(std::format("gaze_qp_radius_scale = {}\n", scale));
+    EXPECT_EQ(config::video.vaapi.gaze_qp_radius_scale, scale);
+  }
+  for (auto scale : {-1, 0, 101}) {
+    config::apply_config_for_test(std::format("gaze_qp_radius_scale = {}\n", scale));
+    EXPECT_EQ(config::video.vaapi.gaze_qp_radius_scale, 100);
+  }
 }
 
 /**

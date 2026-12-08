@@ -29,6 +29,7 @@ inputs = [
   "docs/gamestream_migration.md",
   "docs/legal.md",
   "docs/configuration.md",
+  "docs/gaze_encoding.md",
   "docs/app_examples.md",
   "docs/awesome_sunshine.md",
   "docs/guides.md",

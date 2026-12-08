@@ -133,6 +133,9 @@ namespace config {
       std::optional<int> vaapi_quality;  ///< VA-API quality setting; unset uses the encoder default.
       std::optional<int> vaapi_rc;  ///< VA-API rate-control mode; unset uses the encoder default.
       std::string vaapi_rc_str;  ///< Text representation of the selected VA-API rate-control mode.
+      bool gaze_qp_enabled;  ///< Enable gaze-directed VA-API quantization.
+      int gaze_qp_strength;  ///< Gaze QP strength as a percentage of the codec quantizer range.
+      int gaze_qp_radius_scale;  ///< Percentage of tracker radii used to build encoder regions, from one to 100.
       bool strict_rc_buffer;  ///< Whether VA-API must strictly enforce the rate-control buffer.
     } vaapi;  ///< VA-API encoder options.
 

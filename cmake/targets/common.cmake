@@ -155,3 +155,6 @@ if("${BUILD_TYPE}" STREQUAL "XDEBUG")
 else()
     add_definitions(-DNDEBUG)
 endif()
+
+add_dependencies(sunshine gaze-protocol-generated)
+target_include_directories(sunshine PRIVATE "${GAZE_PROTOCOL_GENERATED_DIR}" "${FlatBuffers_SOURCE_DIR}/include")

@@ -14,6 +14,16 @@ namespace egl {
 
 namespace va {
   /**
+   * @brief Set the shared FFmpeg quality control only for quality-based VA-API modes.
+   *
+   * AV1 uses global_quality and has no private qp option. H.264 and HEVC also accept this field.
+   * @param codec_ctx Encoder context to configure before opening it.
+   * @param rate_control Selected VA_RC mode.
+   * @param qp Codec-native quantizer value.
+   */
+  void set_rate_control_quality(AVCodecContext *codec_ctx, int rate_control, int qp);
+
+  /**
    * Width --> Width of the image
    * Height --> Height of the image
    * offset_x --> Horizontal offset of the image in the texture

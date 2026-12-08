@@ -238,3 +238,27 @@ describe('gamepad input configuration', () => {
     expect(wrapper.get('#gamepad').element.value).toBe('auto')
   })
 })
+
+describe('VA-API gaze quantization', () => {
+  it('binds gaze strength with its accessible label and supported bounds', async () => {
+    const { default: VAAPIEncoder } = await import('../../src_assets/common/assets/web/configs/tabs/encoders/VAAPIEncoder.vue')
+    const config = { gaze_qp_enabled: 'disabled', gaze_qp_strength: 12, gaze_qp_radius_scale: 25, vaapi_blbrc: 'disabled', vaapi_strict_rc_buffer: 'disabled' }
+    const wrapper = mount(VAAPIEncoder, { props: { platform: 'linux', config }, global: globalOptions })
+    const input = wrapper.get('#gaze_qp_strength')
+    expect(wrapper.get('label[for="gaze_qp_strength"]').text()).toBe('config.gaze_qp_strength')
+    expect(input.attributes('min')).toBe('0')
+    expect(input.attributes('max')).toBe('100')
+    await input.setValue('100')
+    expect(config.gaze_qp_strength).toBe(100)
+    expect(wrapper.find('#gaze_qp_enabled').exists()).toBe(true)
+    const radiusScale = wrapper.get('#gaze_qp_radius_scale')
+    expect(wrapper.get('label[for="gaze_qp_radius_scale"]').text()).toBe('config.gaze_qp_radius_scale')
+    expect(radiusScale.attributes('aria-describedby')).toBe('gaze_qp_radius_scale_help')
+    expect(radiusScale.attributes('min')).toBe('1')
+    expect(radiusScale.attributes('max')).toBe('100')
+    expect(radiusScale.element.value).toBe('25')
+    await radiusScale.setValue('10')
+    expect(config.gaze_qp_radius_scale).toBe(10)
+    expect(config.gaze_qp_strength).toBe(100)
+  })
+})

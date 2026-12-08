@@ -300,3 +300,6 @@ if (WIN32)
         )
     endif()
 endif ()
+
+add_dependencies(${PROJECT_NAME} gaze-protocol-generated)
+target_include_directories(${PROJECT_NAME} PRIVATE "${GAZE_PROTOCOL_GENERATED_DIR}" "${FlatBuffers_SOURCE_DIR}/include")

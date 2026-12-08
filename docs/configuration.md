@@ -2154,6 +2154,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Description</td>
         <td colspan="2">
             Quantization Parameter. Some devices don't support Constant Bit Rate. For those devices, QP is used instead.
+            VA-API applies this value in CQP, ICQ, and QVBR modes. CBR and VBR determine quality from the streaming
+            bitrate and ignore this setting. AV1 CQP uses a 0–255 quantizer range; H.264 and HEVC normally use 0–51
+            for 8-bit encoding. Gaze ROI offsets are controlled separately by `gaze_qp_strength`.
             @warning{Higher value means more compression, but less quality.}
         </td>
     </tr>
@@ -3340,6 +3343,50 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             vaapi_strict_rc_buffer = enabled
             @endcode</td>
     </tr>
+</table>
+
+### gaze_qp_enabled
+
+<table>
+    <tr><td>Description</td><td colspan="2">
+        Enable gaze-directed ROI quantization for VA-API AV1, HEVC, and H.264 when supported by the selected GPU,
+        profile, and rate-control mode. Captured pixels are unchanged by gaze; the encoder allocates more detail near
+        gaze and compresses the periphery more strongly. Unsupported combinations log a diagnostic and encode normally.
+        Restart Sunshine after changing this setting. See [gaze encoding](gaze_encoding.md) for the packet protocol,
+        diagnostics, and bitrate comparisons.
+    </td></tr>
+    <tr><td>Default</td><td colspan="2">@code{}disabled@endcode</td></tr>
+    <tr><td>Example</td><td colspan="2">@code{}gaze_qp_enabled = enabled@endcode</td></tr>
+</table>
+
+### gaze_qp_strength
+
+<table>
+    <tr><td>Description</td><td colspan="2">
+        Integer quantizer-range percentage from 0 to 100. The five regions use offsets of
+        -strength, -strength/2, zero, +strength/2, and +strength percent. Zero disables gaze quantization.
+        For an extreme visual comparison, use 100: the requested offsets are four times those at 25.
+        The encoder clamps offsets and final quantizers to its supported limits.
+        This normalized strength has different perceptual effects across codecs. The bitrate target is unchanged;
+        lower the client bitrate manually to measure network savings. Restart Sunshine after changing this setting.
+    </td></tr>
+    <tr><td>Default</td><td colspan="2">@code{}12@endcode</td></tr>
+    <tr><td>Example</td><td colspan="2">@code{}gaze_qp_strength = 12@endcode</td></tr>
+</table>
+
+### gaze_qp_radius_scale
+
+<table>
+    <tr><td>Description</td><td colspan="2">
+        Scale all four radii received from the tracker by this integer percentage, from 1 to 100, before building
+        encoder quality regions. The default 25 makes each radius one quarter of its received size. For example,
+        tracker radii {0.3, 0.4, 0.5, 0.6} become {0.075, 0.10, 0.125, 0.15}. A value of 100 preserves the received
+        sizes. Smaller values shrink the gaze region and leave more of the frame in the strongly compressed periphery.
+        This setting is separate from `gaze_qp_strength`; it scales region geometry around the same gaze point.
+        Tracking loss still restores ordinary encoding. Restart Sunshine after changing this setting.
+    </td></tr>
+    <tr><td>Default</td><td colspan="2">@code{}25@endcode</td></tr>
+    <tr><td>Example</td><td colspan="2">@code{}gaze_qp_radius_scale = 25@endcode</td></tr>
 </table>
 
 ## Vulkan Encoder

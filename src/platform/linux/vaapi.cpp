@@ -22,16 +22,22 @@ extern "C" {
 #include "graphics.h"
 #include "misc.h"
 #include "src/config.h"
+#include "src/gaze_qp.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
+#include "vaapi.h"
 
 using namespace std::literals;
 
 extern "C" struct AVBufferRef;
 
 namespace va {
+  void set_rate_control_quality(AVCodecContext *codec_ctx, int rate_control, int qp) {
+    codec_ctx->global_quality = rate_control == VA_RC_CQP || rate_control == VA_RC_ICQ || rate_control == VA_RC_QVBR ? qp : 0;
+  }
+
   constexpr auto SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2 = 0x40000000;  ///< Protocol or platform constant for surface attrib mem type drm prime 2.
   constexpr auto EXPORT_SURFACE_WRITE_ONLY = 0x0002;  ///< GameStream port offset for export surface write only.
   constexpr auto EXPORT_SURFACE_SEPARATE_LAYERS = 0x0004;  ///< GameStream port offset for export surface separate layers.
@@ -388,11 +394,28 @@ namespace va {
         return std::toupper(c);
       });
       av_dict_set(options, "rc_mode", rc_mode.c_str(), 0);
+      set_rate_control_quality(codec_ctx, rc_val, config::video.qp);
       if (rc_val == VA_RC_CQP || rc_val == VA_RC_ICQ || rc_val == VA_RC_QVBR) {
         BOOST_LOG(warning) << "[VAAPI] Applying QP for compatible rate control method (QP value: "sv << config::video.qp << ")"sv;
-        av_dict_set_int(options, "qp", config::video.qp, 0);
+      } else {
+        BOOST_LOG(info) << "[VAAPI] Quantization Parameter (qp) is ignored by " << rc_mode << "; quality follows the streaming bitrate. Gaze ROI offsets are controlled separately by gaze_qp_strength.";
       }
       BOOST_LOG(info) << "[VAAPI] Using "sv << rc_mode << " rate control "sv << rc_vbv << rc_whitelist;
+      gaze_roi_regions = 0;
+      if (config::video.vaapi.gaze_qp_enabled && config::video.vaapi.gaze_qp_strength > 0) {
+        VAConfigAttrib roi_attr = {.type = VAConfigAttribEncROI};
+        status = vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &roi_attr, 1);
+        if (status == VA_STATUS_SUCCESS && roi_attr.value != VA_ATTRIB_NOT_SUPPORTED) {
+          VAConfigAttribValEncROI roi {.value = roi_attr.value};
+          gaze_roi_regions = gaze_qp::usable_regions(roi.bits.num_roi_regions, roi.bits.roi_rc_qp_delta_support, rc_val == VA_RC_CQP);
+        }
+        if (gaze_roi_regions) {
+          gaze_qp::start_receiver();
+          BOOST_LOG(info) << "[VAAPI] Gaze QP supported with " << gaze_roi_regions << " regions; requires fresh gaze";
+        } else {
+          BOOST_LOG(warning) << "[VAAPI] Gaze QP unavailable for this profile and rate-control mode; using ordinary encoding";
+        }
+      }
     }
 
     /**
@@ -473,6 +496,7 @@ namespace va {
         return -1;
       }
 
+      gaze_roi_viewport = {sws_opt->offsetX, sws_opt->offsetY, sws_opt->out_width, sws_opt->out_height};
       this->sws = std::move(*sws_opt);
       this->nv12 = std::move(*nv12_opt);
 
