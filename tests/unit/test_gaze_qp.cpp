@@ -4,9 +4,11 @@
  */
 // test includes
 #include "../tests_common.h"
+#include "../tests_log_checker.h"
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <thread>
 #include <tuple>
@@ -47,6 +49,20 @@ namespace {
     const auto root = Sunshine::Foveation::CreateGazePacket(builder, version, value.sequence, value.tracker_timestamp, value.center_x, value.center_y, value.radii[0], value.radii[1], value.radii[2], value.radii[3], value.confidence, valid);
     Sunshine::Foveation::FinishGazePacketBuffer(builder, root);
     return {builder.GetBufferPointer(), builder.GetBufferPointer() + builder.GetSize()};
+  }
+
+  /**
+   * @brief Find the first matching ROI, following the encoder's overlap priority.
+   * @param regions Submitted ROI metadata.
+   * @param x Horizontal frame coordinate in pixels.
+   * @param y Vertical frame coordinate in pixels.
+   * @return Applicable region, or null when no region covers the point.
+   */
+  const AVRegionOfInterest *region_at(const std::vector<AVRegionOfInterest> &regions, double x, double y) {
+    const auto found = std::find_if(regions.begin(), regions.end(), [&](const auto &roi) {
+      return x >= roi.left && x < roi.right && y >= roi.top && y < roi.bottom;
+    });
+    return found == regions.end() ? nullptr : &*found;
   }
 }  // namespace
 
@@ -137,7 +153,9 @@ TEST(GazeQpTest, AcceptsBoundaryCoordinatesConfidenceAndEqualRadii) {
 
 TEST(GazeQpTest, RequiresSupportedRateControlAndAtLeastTwoRegions) {
   EXPECT_EQ(gaze_qp::usable_regions(5, true, false), 5);
-  EXPECT_EQ(gaze_qp::usable_regions(255, false, true), 5);
+  EXPECT_EQ(gaze_qp::usable_regions(13, true, false), 13);
+  EXPECT_EQ(gaze_qp::usable_regions(255, false, true), 255);
+  EXPECT_EQ(gaze_qp::usable_regions(std::numeric_limits<unsigned int>::max(), true, false), 255);
   EXPECT_EQ(gaze_qp::usable_regions(2, true, false), 2);
   EXPECT_EQ(gaze_qp::usable_regions(5, false, false), 0);
   EXPECT_EQ(gaze_qp::usable_regions(1, true, true), 0);
@@ -167,13 +185,218 @@ TEST(GazeQpTest, RetainsCoreAndPeripheryWithinDriverRegionLimits) {
   value.radii = {0.03125f, 0.0625f, 0.125f, 0.25f};
   for (unsigned int count : {2, 3, 4, 5, 10}) {
     const auto roi = gaze_qp::regions(value, 1024, 1024, count, 12);
-    ASSERT_EQ(roi.size(), std::min(count, 5U));
+    ASSERT_EQ(roi.size(), count == 10 ? 9 : count);
     EXPECT_DOUBLE_EQ(av_q2d(roi.front().qoffset), -0.12);
     EXPECT_DOUBLE_EQ(av_q2d(roi.back().qoffset), 0.12);
     if (count == 3 || count == 4) {
       EXPECT_DOUBLE_EQ(av_q2d(roi[roi.size() - 2].qoffset), 0.06);
     }
   }
+}
+
+/**
+ * @brief Circular bands use narrower polar strips while retaining all QP levels and inner priority.
+ */
+TEST(GazeQpTest, ApproximatesCirclesWithHorizontalStripsAndPreservesBandPriority) {
+  auto gaze = sample();
+  gaze.radii = {0.0625f, 0.125f, 0.1875f, 0.25f};
+  const auto roi = gaze_qp::regions(gaze, 1024, 1024, 13, 12);
+  ASSERT_EQ(roi.size(), 13);
+  EXPECT_EQ(roi[0].left, 466);
+  EXPECT_EQ(roi[0].right, 558);
+  EXPECT_EQ(roi[0].top, 448);
+  EXPECT_EQ(roi[0].bottom, 467);
+  EXPECT_EQ(roi[1].left, 448);
+  EXPECT_EQ(roi[1].right, 576);
+  EXPECT_EQ(roi[1].top, 466);
+  EXPECT_EQ(roi[1].bottom, 558);
+  EXPECT_EQ(roi[2].left, roi[0].left);
+  EXPECT_EQ(roi[2].right, roi[0].right);
+  EXPECT_EQ(roi[2].top, 557);
+  EXPECT_EQ(roi[2].bottom, 576);
+  for (int band = 0; band < 4; ++band) {
+    for (int strip = 0; strip < 3; ++strip) {
+      EXPECT_DOUBLE_EQ(av_q2d(roi[band * 3 + strip].qoffset), (band - 2) * 0.06);
+    }
+  }
+  const auto *center = region_at(roi, 512, 512);
+  ASSERT_NE(center, nullptr);
+  EXPECT_DOUBLE_EQ(av_q2d(center->qoffset), -0.12);
+  const auto *corner = region_at(roi, 448.5, 448.5);
+  ASSERT_NE(corner, nullptr);
+  EXPECT_DOUBLE_EQ(av_q2d(corner->qoffset), -0.06);
+  EXPECT_EQ(region_at(roi, -1, -1), nullptr);
+  EXPECT_EQ(roi.back().left, 0);
+  EXPECT_EQ(roi.back().top, 0);
+  EXPECT_EQ(roi.back().right, 1024);
+  EXPECT_EQ(roi.back().bottom, 1024);
+  EXPECT_DOUBLE_EQ(av_q2d(roi.back().qoffset), 0.12);
+}
+
+/**
+ * @brief Additional strips reduce extra core coverage in the enclosing square's corners.
+ */
+TEST(GazeQpTest, ReducesProtectedCornerAreaAsStripBudgetIncreases) {
+  std::size_t previous_area = 128 * 128 + 1;
+  for (unsigned int count : {5, 13, 29}) {
+    const auto roi = gaze_qp::regions(sample(), 1024, 1024, count, 12);
+    std::size_t area = 0;
+    for (int y = 448; y < 576; ++y) {
+      for (int x = 448; x < 576; ++x) {
+        const auto *region = region_at(roi, x + 0.5, y + 0.5);
+        ASSERT_NE(region, nullptr);
+        area += av_q2d(region->qoffset) == -0.12;
+      }
+    }
+    EXPECT_LT(area, previous_area);
+    previous_area = area;
+  }
+}
+
+/**
+ * @brief Spare ROI pairs refine the core first without exceeding any driver budget or dropping QP bands.
+ */
+TEST(GazeQpTest, RefinesInnerBandsFirstWithinEveryDriverBudget) {
+  auto gaze = sample();
+  gaze.radii = {0.03125f, 0.0625f, 0.125f, 0.25f};
+  for (unsigned int count = 2; count <= gaze_qp::MAX_REGIONS; ++count) {
+    SCOPED_TRACE(count);
+    const auto roi = gaze_qp::regions(gaze, 4096, 4096, count, 25);
+    ASSERT_FALSE(roi.empty());
+    ASSERT_LE(roi.size(), count);
+    EXPECT_DOUBLE_EQ(av_q2d(roi.front().qoffset), -0.25);
+    EXPECT_DOUBLE_EQ(av_q2d(roi.back().qoffset), 0.25);
+    std::array<unsigned int, 5> bands {};
+    double previous = -1;
+    for (const auto &strip : roi) {
+      EXPECT_EQ(strip.self_size, sizeof(strip));
+      EXPECT_GE(strip.left, 0);
+      EXPECT_GT(strip.right, strip.left);
+      EXPECT_LE(strip.right, 4096);
+      EXPECT_GE(strip.top, 0);
+      EXPECT_GT(strip.bottom, strip.top);
+      EXPECT_LE(strip.bottom, 4096);
+      const auto offset = av_q2d(strip.qoffset);
+      EXPECT_GE(offset, previous);
+      previous = offset;
+      ++bands[static_cast<int>(offset * 8) + 2];
+    }
+    if (count >= 5) {
+      EXPECT_TRUE(std::all_of(bands.begin(), bands.end(), [](auto strips) {
+        return strips > 0;
+      }));
+    }
+    if (count == 7) {
+      EXPECT_EQ(bands, (std::array<unsigned int, 5> {3, 1, 1, 1, 1}));
+    } else if (count == 13) {
+      EXPECT_EQ(bands, (std::array<unsigned int, 5> {3, 3, 3, 3, 1}));
+    } else if (count == 15) {
+      EXPECT_EQ(bands, (std::array<unsigned int, 5> {5, 3, 3, 3, 1}));
+    }
+  }
+  const auto capped = gaze_qp::regions(gaze, 4096, 4096, std::numeric_limits<unsigned int>::max(), 25);
+  EXPECT_LE(capped.size(), gaze_qp::MAX_REGIONS);
+}
+
+/**
+ * @brief Outward strip rounding covers each circular band even at fractional coordinates and clipped display edges.
+ */
+TEST(GazeQpTest, EnclosesCircularBandsInLetterboxedContentAtEdgesAndFractionalCoordinates) {
+  constexpr std::array<int, 4> viewport {8, 4, 112, 84};
+  for (const auto center : {std::array {0.5f, 0.5f}, std::array {0.0f, 0.0f}, std::array {1.0f, 1.0f}, std::array {0.003f, 0.997f}, std::array {0.5f, 0.0f}, std::array {1.0f, 0.5f}}) {
+    auto gaze = sample();
+    gaze.center_x = center[0];
+    gaze.center_y = center[1];
+    for (unsigned int count : {13, 29, 255}) {
+      SCOPED_TRACE(count);
+      SCOPED_TRACE(testing::PrintToString(center));
+      const auto roi = gaze_qp::regions(gaze, 128, 96, count, 25, viewport, 75);
+      ASSERT_LE(roi.size(), count);
+      const auto center_x = viewport[0] + gaze.center_x * viewport[2];
+      const auto center_y = viewport[1] + gaze.center_y * viewport[3];
+      for (int y = 0; y < 96; ++y) {
+        for (int x = 0; x < 128; ++x) {
+          const auto dx = x + 0.5 - center_x;
+          const auto dy = y + 0.5 - center_y;
+          double expected = 0.25;
+          for (int band = 0; band < 4; ++band) {
+            const auto radius = gaze.radii[band] * viewport[2] * 0.75;
+            if (dx * dx + dy * dy <= radius * radius) {
+              expected = (band - 2) * 0.125;
+              break;
+            }
+          }
+          const auto *actual = region_at(roi, x + 0.5, y + 0.5);
+          ASSERT_NE(actual, nullptr) << x << ',' << y;
+          ASSERT_LE(av_q2d(actual->qoffset), expected) << x << ',' << y;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * @brief Zero and repeated radii free strip capacity while preserving the earliest QP offset.
+ */
+TEST(GazeQpTest, RefinesDistinctNonemptyBandsAndMergesRoundedStrips) {
+  auto gaze = sample();
+  gaze.radii = {0, 0.125f, 0.125f, 0.25f};
+  auto roi = gaze_qp::regions(gaze, 1024, 1024, 13, 12);
+  ASSERT_LE(roi.size(), 13);
+  EXPECT_GT(roi.size(), 3);
+  EXPECT_DOUBLE_EQ(av_q2d(roi.front().qoffset), -0.06);
+  for (const auto &strip : roi) {
+    EXPECT_NE(av_q2d(strip.qoffset), -0.12);
+    EXPECT_NE(av_q2d(strip.qoffset), 0);
+  }
+  gaze.radii.fill(0.125f);
+  roi = gaze_qp::regions(gaze, 1024, 1024, 13, 12);
+  ASSERT_GT(roi.size(), 2);
+  ASSERT_LE(roi.size(), 13);
+  for (std::size_t i = 0; i + 1 < roi.size(); ++i) {
+    EXPECT_DOUBLE_EQ(av_q2d(roi[i].qoffset), -0.12);
+  }
+  roi = gaze_qp::regions(gaze, 2, 2, 255, 12);
+  ASSERT_EQ(roi.size(), 1);
+  EXPECT_EQ(roi.front().left, 0);
+  EXPECT_EQ(roi.front().top, 0);
+  EXPECT_EQ(roi.front().right, 2);
+  EXPECT_EQ(roi.front().bottom, 2);
+  gaze.radii.fill(2);
+  roi = gaze_qp::regions(gaze, std::numeric_limits<int>::max(), 1, 255, 12);
+  ASSERT_EQ(roi.size(), 1);
+  EXPECT_EQ(roi.front().right, std::numeric_limits<int>::max());
+  EXPECT_EQ(roi.front().bottom, 1);
+  EXPECT_TRUE(gaze_qp::regions(gaze, 1024, 1024, 13, 12, {4096, 0, 1024, 1024}).empty());
+  EXPECT_TRUE(gaze_qp::regions(gaze, 1024, 1024, 13, 12, {0, 4096, 1024, 1024}).empty());
+}
+
+/**
+ * @brief Reused frames replace strip metadata when driver budgets change and clear it on tracking loss.
+ */
+TEST(GazeQpTest, ReplacesCircularStripMetadataAndReportsFullCoreBounds) {
+  auto *frame = av_frame_alloc();
+  ASSERT_NE(frame, nullptr);
+  const auto cleanup = util::fail_guard([&] {
+    av_frame_free(&frame);
+  });
+  frame->width = frame->height = 1024;
+  auto gaze = sample();
+  gaze.radii = {0.0625f, 0.125f, 0.1875f, 0.25f};
+  ASSERT_TRUE(gaze_qp::apply(frame, gaze, 13, 12));
+  auto *data = av_frame_get_side_data(frame, AV_FRAME_DATA_REGIONS_OF_INTEREST);
+  ASSERT_NE(data, nullptr);
+  EXPECT_EQ(data->size, 13 * sizeof(AVRegionOfInterest));
+  gaze_qp::frame_logger_t logger;
+  EXPECT_TRUE(logger.log_status(frame, gaze, 13, 12));
+  EXPECT_TRUE(log_checker::line_contains("test_sunshine.log", "effective core bounds (448, 448)-(576, 576) in 1024x1024, 3 horizontal strips"));
+  EXPECT_FALSE(logger.log_status(frame, gaze, 13, 12));
+  ASSERT_TRUE(gaze_qp::apply(frame, gaze, 5, 12));
+  data = av_frame_get_side_data(frame, AV_FRAME_DATA_REGIONS_OF_INTEREST);
+  ASSERT_NE(data, nullptr);
+  EXPECT_EQ(data->size, 5 * sizeof(AVRegionOfInterest));
+  ASSERT_TRUE(gaze_qp::apply(frame, std::nullopt, 13, 12));
+  EXPECT_EQ(av_frame_get_side_data(frame, AV_FRAME_DATA_REGIONS_OF_INTEREST), nullptr);
 }
 
 TEST(GazeQpTest, ScalesTrackerRadiiWithoutChangingGazeOrQuantizationOffsets) {

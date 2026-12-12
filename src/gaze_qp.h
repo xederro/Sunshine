@@ -22,6 +22,7 @@ extern "C" {
 namespace gaze_qp {
   inline constexpr std::uint16_t DEFAULT_PORT = 48001;  ///< Default out-of-band gaze UDP port.
   inline constexpr auto TIMEOUT = std::chrono::milliseconds(250);  ///< Maximum age of a usable sample.
+  inline constexpr unsigned int MAX_REGIONS = 255;  ///< Maximum ROI count representable by VA-API's capability field.
 
   /**
    * @brief Validated gaze coordinates in the selected captured display.
@@ -31,7 +32,7 @@ namespace gaze_qp {
     double tracker_timestamp {};  ///< Sender timestamp, retained for telemetry only.
     float center_x {};  ///< Horizontal coordinate normalized to display width.
     float center_y {};  ///< Vertical coordinate normalized to display height.
-    std::array<float, 4> radii {};  ///< Ordered region half sizes normalized to display width.
+    std::array<float, 4> radii {};  ///< Ordered circular region radii normalized to display width.
     std::uint8_t confidence {};  ///< Tracker confidence from one through three.
   };
 
@@ -79,16 +80,20 @@ namespace gaze_qp {
    * @param count Driver-advertised ROI count.
    * @param delta_supported Whether bitrate-controlled encoding supports QP deltas.
    * @param constant_qp Whether the selected mode is constant QP.
-   * @return At most five regions, or zero when gaze quantization cannot be used.
+   * @return Driver ROI budget capped at MAX_REGIONS, or zero when gaze quantization cannot be used.
    */
   unsigned int usable_regions(unsigned int count, bool delta_supported, bool constant_qp);
 
   /**
-   * @brief Construct ordered nested encoder regions with codec-independent QP offsets.
+   * @brief Approximate nested circular QP bands with horizontal encoder ROI strips.
+   *
+   * Preserve the available quality bands, then distribute spare ROI slots in pairs, innermost first.
+   * Each band uses an odd number of strips enclosing its circle; one strip falls back to a square.
+   * Reserve one slot for the full-frame periphery, and round strip boundaries outward to pixels.
    * @param sample Validated gaze coordinates.
    * @param width Encoded frame width.
    * @param height Encoded frame height.
-   * @param count Usable ROI count.
+   * @param count Driver ROI budget, capped at MAX_REGIONS.
    * @param strength Quantizer-range percentage, from zero to 100; extreme values can saturate encoder limits.
    * @param viewport Encoded content rectangle as left, top, width, height; zero size uses the full frame.
    * @param radius_scale Percentage of tracker radii, from one to 100; 100 preserves the received sizes.

@@ -1,5 +1,15 @@
 # Gaze-directed encoding
 
+On Linux, build Sunshine with VA-API and the gaze receiver using:
+
+```bash
+./scripts/build-gaze.sh
+```
+
+The script uses `cmake-build-gaze-local` and requires Sunshine's Linux build dependencies, CMake, and Ninja.
+It accepts additional CMake configuration arguments and uses `CMAKE_BUILD_PARALLEL_LEVEL` to control build jobs
+(default 2). It builds the executable without the test suite, CUDA, Vulkan, or the system tray.
+
 Enable `gaze_qp_enabled` in the VA-API settings, select `encoder = vaapi`, and restart Sunshine.
 `gaze_qp_strength` defaults to 12 and accepts integer percentages from 0 to 100; zero disables the effect.
 `gaze_qp_radius_scale` defaults to 25 and accepts integer percentages from 1 to 100.
@@ -12,10 +22,20 @@ This feature changes encoder quantization only. It performs no gaze-dependent im
 Negative QP offsets preserve more detail around gaze; positive offsets compress the periphery more strongly.
 Strength is a fraction of each codec's quantizer range, so equal settings need not look equal across codecs.
 FFmpeg converts the normalized offsets for H.264/HEVC bit depth and AV1's quantizer range.
-The five region offsets are `{-s, -s/2, 0, +s/2, +s}`; rectangles earlier in the array take priority.
-With fewer than five supported regions, Sunshine preserves the core and periphery and merges outer bands:
-four regions use radii 1, 2, 4; three use radii 1, 4; two use radius 1, followed by the full frame.
-Coincident rectangles are collapsed, retaining the inner region's offset.
+The five quality-band offsets are `{-s, -s/2, 0, +s/2, +s}`; rectangles earlier in the array take priority.
+Sunshine approximates the four circular boundaries with horizontal rectangular strips and reserves one
+ROI slot for the full-frame periphery. It preserves the quality bands first, then distributes spare slots
+in pairs, starting with the core, to keep each circle's approximation symmetric before frame clipping.
+For four distinct positive radii, five or six supported regions use one square per boundary;
+seven use three strips for the core; thirteen use three strips for each boundary. Larger budgets refine
+the circles further, up to the driver-advertised limit (at most 255 regions).
+Each strip encloses the widest circle chord in its vertical interval, with narrower strips near the poles.
+Boundaries round outward to pixels, preserving the intended circular coverage; the encoder may expand them
+further to coding-block boundaries. With fewer than five supported regions, Sunshine preserves the core
+and periphery and merges outer bands: four regions use radii 1, 2, 4; three use radii 1, 4; two use radius 1,
+followed by the full frame. Zero and repeated radii are omitted, retaining the inner offset and making more
+slots available for strips. Empty or fully covered strips are omitted, and adjacent strips with identical
+horizontal bounds and offsets are merged.
 
 ## Gaze input
 
@@ -25,7 +45,7 @@ The receiver starts when an enabled, compatible encoder is initialized. It liste
 `SUNSHINE_GAZE_PORT` overrides the port. A bind failure leaves ordinary encoding available.
 
 `center_x` and `center_y` are in [0, 1], measured from the top-left of the selected captured display.
-Each of the four ordered radii is a rectangle half size normalized to display width, between zero and two.
+Each of the four ordered circular radii is normalized to display width, between zero and two.
 The host multiplies these received radii by `gaze_qp_radius_scale / 100` when building encoder regions.
 The default scale of 25 turns tracker radii `{0.3, 0.4, 0.5, 0.6}` into
 `{0.075, 0.10, 0.125, 0.15}`. At centered gaze this makes the core 15% of the content width,
@@ -33,7 +53,7 @@ compared with 60% at a scale of 100. Set the scale to 100 to retain the original
 Scaling preserves the gaze point, ordered boundaries, and configured quantizer offsets.
 Coordinate conversion follows the encoder's scaled content rectangle, including letterbox offsets.
 Desktop-wide or multi-display gaze coordinates must be mapped to the selected display by the sender.
-The four boundaries form nested rectangles rather than circular rings.
+The sender protocol is unchanged; Sunshine chooses the strip approximation from the encoder's ROI budget.
 
 Valid packets require a finite, nonnegative tracker timestamp, confidence 1 through 3, ordered finite radii,
 and the sender's validity flag. Invalid samples immediately suspend gaze quantization.
@@ -56,7 +76,8 @@ apply `qp`. Gaze strength controls the spatial offsets around that base quantize
 After restarting Sunshine and connecting a client, look for `Gaze QP:` messages in the host log:
 
 - `submitting encoder ROI metadata` confirms actual frame metadata submission and reports strength and radius scale,
-  followed by the region count, gaze point, received tracker radii, and the effective core rectangle in encoded pixels.
+  followed by the region count, gaze point, received tracker radii, effective core bounds in encoded pixels,
+  and the number of horizontal strips in the core.
   The startup message `supported with ... regions` only confirms capability.
 - `waiting for valid gaze received within 250 ms` means the stream has no fresh valid tracker sample.
   Check the sender, UDP destination/port, firewall, and packet acceptance CSV.

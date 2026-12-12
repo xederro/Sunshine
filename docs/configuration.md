@@ -3445,8 +3445,10 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
 
 <table>
     <tr><td>Description</td><td colspan="2">
-        Integer quantizer-range percentage from 0 to 100. The five regions use offsets of
+        Integer quantizer-range percentage from 0 to 100. The five quality bands use offsets of
         -strength, -strength/2, zero, +strength/2, and +strength percent. Zero disables gaze quantization.
+        Circular bands use horizontal ROI strips when the driver's region budget permits; limited budgets
+        retain enclosing squares or merge outer bands. See [gaze encoding](gaze_encoding.md) for strip allocation.
         For an extreme visual comparison, use 100: the requested offsets are four times those at 25.
         The encoder clamps offsets and final quantizers to its supported limits.
         This normalized strength has different perceptual effects across codecs. The bitrate target is unchanged;

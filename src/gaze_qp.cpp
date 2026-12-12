@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <locale>
+#include <numbers>
 #include <thread>
 
 // lib includes
@@ -24,6 +25,58 @@
 namespace gaze_qp {
   namespace {
     state_t received;  ///< Process-wide gaze state.
+
+    /**
+     * @brief Append horizontal strips enclosing a circle, omitting empty or already covered rectangles.
+     *
+     * Equal angular steps in each quadrant give narrower strips near the poles. Each strip uses the
+     * widest circle chord in its vertical interval, so outward pixel rounding never cuts into the circle.
+     * @param result Higher-priority regions followed by the new strips, from top to bottom.
+     * @param center_x Circle center in frame pixels.
+     * @param center_y Circle center in frame pixels.
+     * @param radius Circle radius in frame pixels.
+     * @param width Frame width used for clipping.
+     * @param height Frame height used for clipping.
+     * @param strips Odd strip budget; one produces the enclosing square.
+     * @param offset Normalized QP offset shared by every strip in this band.
+     */
+    void append_circle(std::vector<AVRegionOfInterest> &result, double center_x, double center_y, double radius, int width, int height, unsigned int strips, AVRational offset) {
+      const auto step = std::numbers::pi / (strips + 1);
+      auto top = center_y - radius;
+      for (unsigned int i = 1; i <= strips; ++i) {
+        const auto bottom = i == strips     ? center_y + radius :
+                            i <= strips / 2 ? center_y - radius * std::cos(i * step) :
+                                              center_y + radius * std::cos((strips - i) * step);
+        const auto clipped_top = std::clamp(top, 0.0, double(height));
+        const auto clipped_bottom = std::clamp(bottom, 0.0, double(height));
+        top = bottom;
+        if (clipped_top >= clipped_bottom) {
+          continue;
+        }
+        const auto distance = std::clamp(center_y, clipped_top, clipped_bottom) - center_y;
+        const auto half_width = std::sqrt(std::max(0.0, radius * radius - distance * distance));
+        AVRegionOfInterest roi {};
+        roi.self_size = sizeof(roi);
+        roi.left = static_cast<int>(std::clamp(std::floor(center_x - half_width), 0.0, double(width)));
+        roi.right = static_cast<int>(std::clamp(std::ceil(center_x + half_width), 0.0, double(width)));
+        roi.top = static_cast<int>(std::floor(clipped_top));
+        roi.bottom = static_cast<int>(std::ceil(clipped_bottom));
+        roi.qoffset = offset;
+        if (roi.left == roi.right || std::any_of(result.begin(), result.end(), [&](const auto &previous) {
+              return previous.left <= roi.left && previous.right >= roi.right && previous.top <= roi.top && previous.bottom >= roi.bottom;
+            })) {
+          continue;
+        }
+        if (!result.empty()) {
+          auto &previous = result.back();
+          if (previous.qoffset.num == offset.num && previous.left == roi.left && previous.right == roi.right && previous.bottom >= roi.top) {
+            previous.bottom = roi.bottom;
+            continue;
+          }
+        }
+        result.push_back(roi);
+      }
+    }
 
     /**
      * @brief Read the optional UDP port override.
@@ -180,13 +233,14 @@ namespace gaze_qp {
   }
 
   unsigned int usable_regions(unsigned int count, bool delta_supported, bool constant_qp) {
-    return count >= 2 && (delta_supported || constant_qp) ? std::min(count, 5U) : 0;
+    return count >= 2 && (delta_supported || constant_qp) ? std::min(count, MAX_REGIONS) : 0;
   }
 
   std::vector<AVRegionOfInterest> regions(const sample_t &sample, int width, int height, unsigned int count, int strength, std::array<int, 4> viewport, int radius_scale) {
     if (width <= 0 || height <= 0 || count < 2 || strength <= 0 || strength > 100 || radius_scale < 1 || radius_scale > 100) {
       return {};
     }
+    count = std::min(count, MAX_REGIONS);
     const std::array<int, 4> indices = count >= 5 ? std::array {0, 1, 2, 3} :
                                        count == 4 ? std::array {0, 1, 3, -1} :
                                        count == 3 ? std::array {0, 3, -1, -1} :
@@ -197,29 +251,24 @@ namespace gaze_qp {
     }
     const auto center_x = viewport[0] + sample.center_x * viewport[2];
     const auto center_y = viewport[1] + sample.center_y * viewport[3];
-    std::vector<AVRegionOfInterest> result;
+    std::vector<int> levels;
     for (auto index : indices) {
-      if (index < 0) {
-        continue;
+      if (index >= 0 && sample.radii[index] > 0 && (levels.empty() || sample.radii[index] != sample.radii[levels.back()])) {
+        levels.push_back(index);
       }
+    }
+    if (levels.empty()) {
+      return {};
+    }
+    const auto bands = static_cast<unsigned int>(levels.size());
+    const auto pairs = (count - 1 - bands) / 2;
+    std::vector<AVRegionOfInterest> result;
+    result.reserve(count);
+    for (unsigned int band = 0; band < bands; ++band) {
+      const auto index = levels[band];
       const double radius = sample.radii[index] * viewport[2] * (radius_scale / 100.0);
-      AVRegionOfInterest roi {};
-      roi.self_size = sizeof(roi);
-      roi.left = std::clamp(static_cast<int>(std::floor(center_x - radius)), 0, width);
-      roi.right = std::clamp(static_cast<int>(std::ceil(center_x + radius)), 0, width);
-      roi.top = std::clamp(static_cast<int>(std::floor(center_y - radius)), 0, height);
-      roi.bottom = std::clamp(static_cast<int>(std::ceil(center_y + radius)), 0, height);
-      roi.qoffset = {offsets[index] * strength, 200};
-      if (radius == 0 || roi.left == roi.right || roi.top == roi.bottom) {
-        continue;
-      }
-      if (!result.empty()) {
-        const auto &previous = result.back();
-        if (roi.left == previous.left && roi.right == previous.right && roi.top == previous.top && roi.bottom == previous.bottom) {
-          continue;
-        }
-      }
-      result.push_back(roi);
+      const auto strips = 1 + 2 * (pairs / bands + (band < pairs % bands));
+      append_circle(result, center_x, center_y, radius, width, height, strips, {offsets[index] * strength, 200});
     }
     // First matching ROI wins, so the peripheral region must be last.
     if (!result.empty() && !(result.back().left == 0 && result.back().top == 0 && result.back().right == width && result.back().bottom == height)) {
@@ -261,9 +310,18 @@ namespace gaze_qp {
       BOOST_LOG(info) << "Gaze QP: " << data->size / sizeof(AVRegionOfInterest) << " regions, gaze ("
                       << sample->center_x << ", " << sample->center_y << "), tracker radii {"
                       << sample->radii[0] << ", " << sample->radii[1] << ", " << sample->radii[2] << ", " << sample->radii[3] << "}";
-      const auto *core = reinterpret_cast<const AVRegionOfInterest *>(data->data);
-      BOOST_LOG(info) << "Gaze QP: effective core rectangle (" << core->left << ", " << core->top << ")-("
-                      << core->right << ", " << core->bottom << ") in " << frame->width << 'x' << frame->height;
+      const auto *roi = reinterpret_cast<const AVRegionOfInterest *>(data->data);
+      auto core = roi[0];
+      std::size_t strips = 1;
+      while (strips < data->size / sizeof(*roi) && roi[strips].qoffset.num == core.qoffset.num && roi[strips].qoffset.den == core.qoffset.den) {
+        core.left = std::min(core.left, roi[strips].left);
+        core.right = std::max(core.right, roi[strips].right);
+        core.bottom = std::max(core.bottom, roi[strips].bottom);
+        ++strips;
+      }
+      BOOST_LOG(info) << "Gaze QP: effective core bounds (" << core.left << ", " << core.top << ")-("
+                      << core.right << ", " << core.bottom << ") in " << frame->width << 'x' << frame->height
+                      << ", " << strips << " horizontal strips";
     }
     return true;
   }
